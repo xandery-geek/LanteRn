@@ -2,7 +2,7 @@
 
 
 # model configs
-export WANDB_PROJECT="LantErn-GRPO"
+export SWANLAB_PROJECT="LantErn-GRPO"
 export OMP_NUM_THREADS=1
 export PYTHONPATH=/home/gviveiros/LantErn:$PYTHONPATH
 
@@ -46,4 +46,4 @@ deepspeed --num_gpus $NUM_DEVICES $REPO/src/train/train_grpo.py \
     \
     --data_path "/mnt/scratch-hades/nunogoncalves/LantErn/rl_dataset/lvr_data/virl39k.json" \
     --image_root "/mnt/data-hades/gviveiros/"\
-    --report_to wandb
+    --report_to swanlab

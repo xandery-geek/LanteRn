@@ -1,4 +1,29 @@
-termcolor
-qwen-vl-utils
-#Attempting uninstall: transformers
-#Found existing installation: transformers 4.57.1
+# Python >=3.10; use the lvr Conda environment.
+# Keep torch and torchvision paired, with CUDA/CPU wheels appropriate for the host.
+torch==2.8.0
+torchvision==0.23.0
+
+# The custom forward, generation loop, and GRPO trainer use private APIs from these releases.
+transformers==4.57.6
+trl==0.26.2
+peft==0.18.0
+accelerate>=1.4.0,<2
+datasets>=3.6.0,<4
+huggingface-hub>=0.34.0,<1
+qwen-vl-utils==0.0.14
+
+numpy>=1.26,<3
+Pillow>=10.0,<13
+tqdm>=4.66,<5
+termcolor>=2.4,<4
+fuzzywuzzy==0.18.0
+python-Levenshtein>=0.25,<1
+PyYAML>=6,<7
+matplotlib>=3.8,<4
+
+swanlab==0.7.20
+# DeepSpeed GPU imports require a CUDA toolkit with nvcc available.
+deepspeed==0.18.4
+
+# flash_attention_2 requires a separate install after torch: python -m pip install "flash-attn>=2.7,<3" --no-build-isolation
+# synthetic/3Drotation/test.py requires Blender's bpy runtime.

@@ -12,8 +12,8 @@
 
 # model configs
 MODEL_ID="$HOME/.cache/huggingface/hub/models--Qwen--Qwen2.5-VL-3B-Instruct/snapshots/66285546d2b821cf421d4f5eb2576359d3770cd3"
-export WANDB_MODE=offline
-export WANDB_PROJECT="LantErn-SFT"
+export SWANLAB_MODE="${SWANLAB_MODE:-offline}"
+export SWANLAB_PROJECT="LantErn-SFT"
 REPO="/e/home/jusers/viveiros1/jupiter/LantErn"
 
 RANDOM_SEED=42

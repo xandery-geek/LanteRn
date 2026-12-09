@@ -12,9 +12,9 @@
 
 # model configs
 MODEL_ID="$HOME/.cache/huggingface/hub/models--Qwen--Qwen2.5-VL-3B-Instruct/snapshots/66285546d2b821cf421d4f5eb2576359d3770cd3"
-export WANDB_MODE=offline
-export WANDB_PROJECT="LantErn-Tetris"
-export WANDB_DIR="/e/project1/jureap131/gviveiros/lantern/"
+export SWANLAB_MODE="${SWANLAB_MODE:-offline}"
+export SWANLAB_PROJECT="LantErn-Tetris"
+export SWANLAB_LOG_DIR="${SWANLAB_LOG_DIR:-swanlog}"
 REPO="/e/home/jusers/viveiros1/jupiter/LantErn"
 
 DATA_PATH="/e/project1/jureap131/gviveiros/lantern/analogy_data/train.json"
@@ -67,7 +67,7 @@ deepspeed $REPO/src/train/train_sft.py \
     --resume_from_checkpoint False \
     --learning_rate $LR \
     --gamma $LAMBDA_LANTERN \
-    --report_to wandb \
+    --report_to swanlab \
     --dataset_type tetris \
     --data_path $DATA_PATH \
     --eval_strategy steps \
@@ -75,7 +75,7 @@ deepspeed $REPO/src/train/train_sft.py \
     --per_device_eval_batch_size 6 \
     --eval_accumulation_steps 2 \
     --latent_loss_type $LATENT_LOSS_TYPE \
-    --wandb_project LantErn-Tetris
+    --swanlab_project LantErn-Tetris
     #--temperature 0.07
 
 # torchrun --nproc_per_node=$GPUS_PER_NODE $TRAIN_ARGS

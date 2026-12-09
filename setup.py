@@ -38,7 +38,7 @@ setup(
         "dataclasses; python_version<'3.7'",
     ],
     extras_require={
-        "wandb": ["wandb"],
+        "swanlab": ["swanlab==0.7.20"],
     },
     entry_points={
         "console_scripts": [

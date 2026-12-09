@@ -12,9 +12,9 @@
 
 # model configs
 MODEL_ID="$HOME/.cache/huggingface/hub/models--Qwen--Qwen2.5-VL-7B-Instruct/snapshots/$(ls $HOME/.cache/huggingface/hub/models--Qwen--Qwen2.5-VL-7B-Instruct/snapshots/ | head -1)"
-export WANDB_MODE=offline
-export WANDB_PROJECT="LantErn-SFT"
-export WANDB_DIR="/e/project1/jureap126/gviveiros/lantern/"
+export SWANLAB_MODE="${SWANLAB_MODE:-offline}"
+export SWANLAB_PROJECT="LantErn-SFT"
+export SWANLAB_LOG_DIR="${SWANLAB_LOG_DIR:-swanlog}"
 REPO="/e/home/jusers/viveiros1/jupiter/LantErn"
 
 DATA_PATH="/e/project1/jureap126/gviveiros/lantern/LantErn_VisCot_data.json"
@@ -66,7 +66,7 @@ deepspeed $REPO/src/train/train_sft.py \
     --resume_from_checkpoint False \
     --learning_rate $LR \
     --gamma $LAMBDA_LANTERN \
-    --report_to wandb \
+    --report_to swanlab \
     --dataset_type viscot \
     --data_path $DATA_PATH \
     --eval_strategy steps \
@@ -74,4 +74,4 @@ deepspeed $REPO/src/train/train_sft.py \
     --per_device_eval_batch_size 3 \
     --eval_accumulation_steps 2 \
     --latent_loss_type $LATENT_LOSS_TYPE \
-    --wandb_project LantErn-SFT
+    --swanlab_project LantErn-SFT

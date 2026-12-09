@@ -21,6 +21,11 @@ def load_model(model_ref=None, compute_dtype: torch.dtype = torch.float16, use_c
 
     assert model_ref, "Model ref must be defined, either a local path or HF path"
 
+    if os.path.isfile(os.path.join(str(model_ref), "adapter_config.json")):
+        from src.models.lora import load_adapter_model
+
+        return load_adapter_model(model_ref, compute_dtype, use_cache, **kwargs)
+
     use_local = False
     if os.path.isdir(str(model_ref)) or (
         os.path.exists(str(model_ref)) and os.path.isfile(os.path.join(str(model_ref), "config.json"))

@@ -61,9 +61,8 @@ class TrainingParams(HFTrainingArguments):
     fp16: bool = field(default=False)
     max_steps: int = field(default=-1)  # -1 for no max steps
     bf16: bool = field(default=True)
-    report_to: str = field(default="wandb")
-    wandb_project: str = field(default="LantErn-SFT")
-    wandb_entity: str = field(default="gviveiros")
+    report_to: str = field(default="swanlab")
+    swanlab_project: str = field(default="LantErn-SFT")
     deepspeed: Optional[str] = field(default=None)
     freeze_vision_tower: bool = field(default=True)
     freeze_merger: bool = field(default=True)
@@ -94,7 +93,7 @@ class GRPOArguments(GRPOConfig):
     # Output / run identity
     # ------------------------------------------------------------------
     output_dir: str = field(default=f"{SCRATCH_NYX}/")
-    report_to: list[str] = field(default_factory=lambda: ["wandb"])
+    report_to: list[str] = field(default_factory=lambda: ["swanlab"])
 
     # ------------------------------------------------------------------
     # Precision & compute
@@ -154,6 +153,8 @@ class GRPOArguments(GRPOConfig):
 @dataclass
 class SFTDataParams:
     data_path: str = field(default=VISCOT_DATA_PATH)
+    dataset_repo_id: Optional[str] = field(default=None)
+    dataset_revision: Optional[str] = field(default=None)
     dummy: bool = field(default=False)
     split_percentages: tuple[float, float, float] = field(default=(0.9, 0.1, 0))
     corrupt_image: bool = field(default=False)

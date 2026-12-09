@@ -50,7 +50,7 @@ def configure_llm(model, freeze_llm: bool = False, **kwargs):
     set_requires_grad(lm_head, not freeze_llm)
     logger.info(colored(f"Freezing LLM Head: {freeze_llm}", "cyan"))
 
-    llm_params = model.model.parameters()
+    llm_params = model.model.language_model.parameters()
     set_requires_grad(llm_params, not freeze_llm)
     logger.info(colored(f"Freezing LLM: {freeze_llm}", "cyan"))
 

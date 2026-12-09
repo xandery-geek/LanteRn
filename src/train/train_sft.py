@@ -18,10 +18,14 @@ if _slurm_ntasks > 1 or _torchrun_active:
         os.environ["CUDA_VISIBLE_DEVICES"] = str(_local_rank)
 
 import logging
+import sys
+from pathlib import Path
 
 import torch
+import yaml
 from termcolor import colored
-from transformers import HfArgumentParser
+from transformers import HfArgumentParser, set_seed
+from transformers.trainer_utils import get_last_checkpoint
 
 from src.constants import VISCOT_IMAGE_ROOT, VISCOT_IMAGE_ROOT_FALLBACK
 from src.datasets.family_sampler import FamilyGroupedDataset
@@ -30,10 +34,10 @@ from src.datasets.sft_tetris_data import collate_fn_generate as tetris_collate_f
 from src.datasets.sft_tetris_data import collate_fn_generate_ntp as tetris_collate_fn_generate_ntp
 from src.datasets.sft_tetris_data import make_tetris_data_module
 from src.models import load_model
-from src.models.utils import get_last_checkpoint
 from src.params import ModelParams, SFTDataParams, TrainingParams
 from src.train import configure_latent_only, configure_llm, configure_vision_tower, set_latent_tokens
 from src.trainer.sft_trainer import (
+    FinalEvaluationCallback,
     GenerationAccuracyCallback,
     LantErnSFTrainer,
     LatentUtilityCallback,
@@ -187,8 +191,12 @@ def _debug_tetris_batch(data_module: dict, output_dir: str, batch_size: int = 6,
     logger.info(f"[debug] saved {len(starts)} batch strips → {debug_dir}/")
 
 
-def train(training_params: TrainingParams, model_params: ModelParams, data_params: SFTDataParams):
+def train(
+    training_params: TrainingParams, model_params: ModelParams, data_params: SFTDataParams,
+    model_kwargs=None, lora_config=None,
+):
     global local_rank
+    os.environ.setdefault("SWANLAB_PROJECT", training_params.swanlab_project)
     if is_rank0():
         logger.info(f"Training model {model_params.model_id} with data from {data_params.data_path}")
         logger.info(colored(f"🚀 Training LantErn SFT model on {data_params.dataset_type} dataset", "green"))
@@ -201,12 +209,21 @@ def train(training_params: TrainingParams, model_params: ModelParams, data_param
     )
     logger.info(colored(f"Compute dtype: {compute_dtype}", "cyan"))
 
-    # Load Model
-    model, processor = load_model(model_params.model_id, compute_dtype=compute_dtype, use_cache=model_params.use_cache)
+    set_seed(training_params.seed)
+    model_kwargs = dict(model_kwargs or {})
+    compute_dtype = model_kwargs.pop("torch_dtype", compute_dtype)
+    if isinstance(compute_dtype, str):
+        compute_dtype = getattr(torch, compute_dtype)
+    use_cache = model_kwargs.pop("use_cache", model_params.use_cache)
+    model, processor = load_model(
+        model_params.model_id, compute_dtype=compute_dtype, use_cache=use_cache, **model_kwargs
+    )
 
     # check if we should resume training from a checkpoint
     if training_params.resume_from_checkpoint:
-        resume_from_checkpoint = get_last_checkpoint(training_params.output_dir)
+        resume_from_checkpoint = (
+            get_last_checkpoint(training_params.output_dir) if os.path.isdir(training_params.output_dir) else None
+        )
         if resume_from_checkpoint is not None:
             logger.info(colored(f"Resuming training from checkpoint: {resume_from_checkpoint}", "cyan"))
     else:
@@ -219,8 +236,14 @@ def train(training_params: TrainingParams, model_params: ModelParams, data_param
     ), "Latent size must be -1 for dynamic latent size or a positive integer"
     set_latent_tokens(processor, model, model_params.latent_size)
 
-    # freeze specific components according to the training parameters
-    if training_params.freeze_latent_only:
+    if lora_config is not None:
+        from src.models.lora import apply_lora
+
+        flags = ("freeze_vision_tower", "freeze_merger", "freeze_llm", "freeze_latent_only")
+        if any(getattr(training_params, flag) for flag in flags):
+            raise ValueError("LoRA controls trainable parameters; all freeze_* flags must be false")
+        model = apply_lora(model, processor, lora_config, base_revision=model_kwargs.get("revision"))
+    elif training_params.freeze_latent_only:
         configure_latent_only(model)
         trainable = [(n, p.shape) for n, p in model.named_parameters() if p.requires_grad]
         logger.info(colored(f"Latent-only mode: {len(trainable)} trainable parameter tensors: {trainable}", "yellow"))
@@ -230,9 +253,21 @@ def train(training_params: TrainingParams, model_params: ModelParams, data_param
         )
         configure_llm(model, freeze_llm=training_params.freeze_llm)
 
+    if is_rank0() and lora_config is None:
+        for name, module in (
+            ("vision including merger", model.visual),
+            ("merger", model.visual.merger),
+            ("language model", model.model.language_model),
+        ):
+            total = sum(p.numel() for p in module.parameters())
+            trainable = sum(p.numel() for p in module.parameters() if p.requires_grad)
+            logger.info("%s trainable parameters: %d / %d", name, trainable, total)
+
     # Gradient Checkpointing
     if training_params.gradient_checkpointing:
-        model.gradient_checkpointing_enable()
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs=training_params.gradient_checkpointing_kwargs
+        )
 
     # if eval_steps or test_steps are defined, ensure the split percentages are > 0
     if data_params.split_percentages[1] > 0:
@@ -257,6 +292,8 @@ def train(training_params: TrainingParams, model_params: ModelParams, data_param
             use_lvr=data_params.use_lvr,
             max_train_samples=data_params.max_train_samples,
             grayscale_intermediate=data_params.grayscale_intermediate,
+            dataset_repo_id=data_params.dataset_repo_id,
+            dataset_revision=data_params.dataset_revision,
         )
         if getattr(training_params, "use_family_batching", False):
             num_gpus = int(os.environ.get("WORLD_SIZE", 1))
@@ -296,6 +333,7 @@ def train(training_params: TrainingParams, model_params: ModelParams, data_param
 
     callbacks = [ProgressBarLossLogger()]
     if data_params.dataset_type == "tetris" and "eval_dataset" in data_module:
+        callbacks.append(FinalEvaluationCallback())
         if data_params.use_lvr:
             callbacks.append(
                 LatentUtilityCallback(
@@ -322,13 +360,14 @@ def train(training_params: TrainingParams, model_params: ModelParams, data_param
                 collate_fn=generate_collate,
                 processor=processor,  # necessary for the test script
                 test_steps=training_params.test_steps,
-                report_to="wandb",
+                report_to=training_params.report_to,
             )
         )
 
     # Train
     trainer = LantErnSFTrainer(
         model=model,
+        processing_class=processor,
         args=training_params,
         gamma=training_params.gamma,
         latent_only=training_params.freeze_latent_only,
@@ -342,13 +381,36 @@ def train(training_params: TrainingParams, model_params: ModelParams, data_param
     )
 
     trainer.train(resume_from_checkpoint=resume_from_checkpoint)
-    # save processor
-    processor.save_pretrained(training_params.output_dir)
+    if trainer.is_world_process_zero():
+        processor.save_pretrained(training_params.output_dir)
 
     logger.info("Training completed")
 
 
+def load_training_config(path):
+    config = yaml.safe_load(Path(path).read_text())
+    model_kwargs = dict(config["model"])
+    model_ref = model_kwargs.pop("base_model")
+    model_kwargs.pop("model_class", None)
+    return (
+        TrainingParams(**config["training"]),
+        ModelParams(model_id=model_ref, latent_size=config["latent_size"]),
+        SFTDataParams(**config["data"]),
+        model_kwargs,
+        config.get("lora"),
+    )
+
+
 if __name__ == "__main__":
-    parser = HfArgumentParser((TrainingParams, ModelParams, SFTDataParams))
-    training_params, model_params, data_params = parser.parse_args_into_dataclasses()
-    train(training_params, model_params, data_params)
+    if len(sys.argv) == 2 and Path(sys.argv[1]).suffix in (".yaml", ".yml"):
+        config_path = Path(sys.argv[1])
+        training_params, model_params, data_params, model_kwargs, lora_config = load_training_config(config_path)
+        if is_rank0():
+            output = Path(training_params.output_dir)
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "run_config.yaml").write_text(config_path.read_text())
+        train(training_params, model_params, data_params, model_kwargs, lora_config)
+    else:
+        parser = HfArgumentParser((TrainingParams, ModelParams, SFTDataParams))
+        training_params, model_params, data_params = parser.parse_args_into_dataclasses()
+        train(training_params, model_params, data_params)

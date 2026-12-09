@@ -1,0 +1,71 @@
+model:
+  base_model: Qwen/Qwen2.5-VL-3B-Instruct
+  revision: 66285546d2b821cf421d4f5eb2576359d3770cd3
+  torch_dtype: bfloat16
+  attn_implementation: flash_attention_2
+  use_cache: true
+
+latent_size: 8
+
+data:
+  dataset_type: tetris
+  dataset_repo_id: AGViveiros/LanteRn-Tetris-Data
+  dataset_revision: e27cf614f001b928f8790690a53d036c8a332a20
+  data_path: null
+  use_lvr: true
+  grayscale_intermediate: false
+  dummy: false
+  max_train_samples: null
+
+training:
+  output_dir: checkpoints/tetris_sft_2gpu
+  run_name: tetris_sft_2gpu
+  num_train_epochs: 20
+  max_steps: -1
+  per_device_train_batch_size: 6
+  gradient_accumulation_steps: 16
+  per_device_eval_batch_size: 6
+  eval_accumulation_steps: 2
+  learning_rate: 0.00001
+  lr_scheduler_type: cosine
+  warmup_ratio: 0.05
+  warmup_steps: 0
+  optim: adamw_torch_fused
+  weight_decay: 0.0
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 0.00000001
+  max_grad_norm: 1.0
+  gamma: 0.05
+  latent_loss_type: mse
+  scheduled_sampling_prob: 0.0
+  scheduled_sampling_warmup: 0.6
+  use_family_batching: false
+  bf16: true
+  fp16: false
+  gradient_checkpointing: true
+  freeze_vision_tower: false
+  freeze_merger: false
+  freeze_llm: false
+  freeze_latent_only: false
+  eval_strategy: steps
+  eval_steps: 200
+  save_strategy: steps
+  save_steps: 0.1
+  save_total_limit: 2
+  save_only_model: false
+  save_safetensors: true
+  logging_strategy: steps
+  logging_steps: 500
+  seed: 42
+  dataloader_num_workers: 4
+  dataloader_persistent_workers: true
+  dataloader_pin_memory: true
+  dataloader_drop_last: false
+  remove_unused_columns: true
+  average_tokens_across_devices: true
+  deepspeed: scripts/zero2.json
+  report_to: [swanlab]
+  swanlab_project: LantErn-Tetris
+  test_steps: 0
+  resume_from_checkpoint: false

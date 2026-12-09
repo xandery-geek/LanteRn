@@ -16,6 +16,7 @@ class LantErnGenerateOutput(GenerateDecoderOnlyOutput):
     # You only need to add new fields that are unique to this subclass.
     latent_embeds: Optional[torch.BFloat16Tensor] = None
     latent_mask: Optional[torch.BoolTensor] = None
+    predicted_latents: Optional[list[list[torch.Tensor]]] = None
 
 
 def generate(
@@ -28,8 +29,15 @@ def generate(
     streamer: Optional["BaseStreamer"] = None,
     gt_latent_embeds: Optional[torch.BFloat16Tensor] = None,
     perturbation: Optional[str] = None,
+    oracle_prefix_length: Optional[int] = None,
+    record_latent_predictions: bool = False,
     **kwargs,
 ):
+    if oracle_prefix_length is not None:
+        if not 0 <= oracle_prefix_length <= model.config.latent_size:
+            raise ValueError("oracle_prefix_length must be between 0 and latent_size")
+        if oracle_prefix_length > 0 and gt_latent_embeds is None:
+            raise ValueError("A nonempty oracle prefix requires gt_latent_embeds")
     if generation_config is None:
         generation_config = model.generation_config
     # init values
@@ -91,6 +99,7 @@ def generate(
     latent_num = torch.zeros(batch_size, dtype=torch.int, device=input_ids.device)
     MAX_LATENT_LEN = model.config.latent_size
     latent_embeds = [[] for _ in range(batch_size)]
+    predicted_latents = [[] for _ in range(batch_size)] if record_latent_predictions else None
     latent_mask = torch.zeros_like(input_ids, dtype=torch.bool)
 
     latent_start_idx = model.config.lvr_start_id
@@ -183,11 +192,24 @@ def generate(
         next_token_embed = model.get_input_embeddings()(next_tokens[:, None])
         if need_pad_mask.any():
             batch_indices = torch.nonzero(need_pad_mask, as_tuple=False).squeeze(1)
+            predicted = None
+            if gt_latent_embeds is None or oracle_prefix_length is not None or record_latent_predictions:
+                predicted = outputs.hidden_states[batch_indices, -1, :].unsqueeze(1)
+            if record_latent_predictions:
+                for idx, embed in zip(batch_indices, predicted):
+                    predicted_latents[idx].append(embed.squeeze(0).detach().clone())
             if gt_latent_embeds is not None:
                 latent_positions = latent_num[need_pad_mask] - 1
-                next_latent_embed = gt_latent_embeds[batch_indices, latent_positions, :].unsqueeze(1)
+                if oracle_prefix_length is None:
+                    next_latent_embed = gt_latent_embeds[batch_indices, latent_positions, :].unsqueeze(1)
+                else:
+                    next_latent_embed = predicted.clone()
+                    use_oracle = latent_positions < oracle_prefix_length
+                    next_latent_embed[use_oracle] = gt_latent_embeds[
+                        batch_indices[use_oracle], latent_positions[use_oracle], :
+                    ].unsqueeze(1).to(next_latent_embed)
             else:
-                next_latent_embed = outputs.hidden_states[batch_indices, -1, :].unsqueeze(1)
+                next_latent_embed = predicted
 
             if perturbation == "zeros":
                 next_latent_embed = torch.zeros_like(next_latent_embed)
@@ -224,6 +246,7 @@ def generate(
             sequences=input_ids,
             latent_embeds=latent_embeds,
             latent_mask=latent_mask,
+            predicted_latents=predicted_latents,
             scores=scores,
             logits=raw_logits,
             attentions=decoder_attentions,

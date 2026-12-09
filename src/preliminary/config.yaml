@@ -1,0 +1,19 @@
+model:
+  base_model: AGViveiros/LanteRn-3B-Tetris
+  revision: main
+  torch_dtype: bfloat16
+  device_map: cuda:0
+  attn_implementation: flash_attention_2
+
+data:
+  repo_id: AGViveiros/LanteRn-Tetris-Data
+  revision: main
+  filename: data/eval-00000-of-00001.parquet
+
+max_new_tokens: 526
+prefix_lengths: [0, 1, 2, 4, 6, 8]
+seed: 42
+verification_samples: 5
+latent_atol: 0.001
+latent_rtol: 0.001
+bootstrap_samples: 2000

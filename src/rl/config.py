@@ -20,7 +20,7 @@ class GRPOParams(GRPOConfig):
     # ------------------------------------------------------------------
     output_dir: str = field(default=f"{SCRATCH_HADES}/checkpoints-rl")  # fmt: skip
     run_name: str = field(default="qwen25vl-grpo-lvr-night")
-    report_to: list[str] = field(default_factory=lambda: ["wandb"])
+    report_to: list[str] = field(default_factory=lambda: ["swanlab"])
 
     # ------------------------------------------------------------------
     # Precision & compute
@@ -97,7 +97,7 @@ class GRPOParams(GRPOConfig):
 #     # ------------------------------------------------------------------
 #     output_dir: str = field(default=f"{SCRATCH_HADES}/checkpoints-rl")  # fmt: skip
 #     run_name: str = field(default="qwen25vl-grpo-lvr-night")
-#     report_to: Optional[List[str]] = field(default_factory=lambda: ["wandb"])
+#     report_to: Optional[List[str]] = field(default_factory=lambda: ["swanlab"])
 
 #     # ------------------------------------------------------------------
 #     # Precision & compute

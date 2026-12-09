@@ -31,8 +31,11 @@ import json
 import logging
 import os
 from functools import partial
+from pathlib import Path
 
 import torch
+from datasets import load_dataset
+from huggingface_hub import snapshot_download
 from PIL import Image
 from qwen_vl_utils import process_vision_info
 from torch.utils.data import Dataset
@@ -52,37 +55,39 @@ class SFTTetrisDataset(Dataset):
         use_lvr: bool = True,
         max_samples: int = None,
         grayscale_intermediate: bool = False,
+        dataset=None,
     ):
         super().__init__()
         self.processor = processor
         self.use_lvr = use_lvr
         self.grayscale_intermediate = grayscale_intermediate
-        data_dir = os.path.dirname(os.path.abspath(data_path))
-        with open(data_path) as f:
-            self.dataset = json.load(f)
+        if dataset is not None:
+            self.dataset = dataset
+        else:
+            data_dir = os.path.dirname(os.path.abspath(data_path))
+            with open(data_path) as f:
+                self.dataset = json.load(f)
 
-        # TODO: remove this normalization once all datasets are regenerated with
-        # relative paths (create_dataset.py now saves relative paths). This is a
-        # temporary shim for existing JSON files that have absolute paths baked in
-        # from the generation cluster (/e/project1/... or /mnt/scratch-nyx/...).
-        def _normalize(path: str) -> str:
-            marker = "analogy_data" + os.sep
-            idx = path.find(marker)
-            if idx != -1:
-                path = path[idx + len(marker) :]
-            return os.path.join(data_dir, path)
+            def _normalize(path: str) -> str:
+                marker = "analogy_data" + os.sep
+                idx = path.find(marker)
+                if idx != -1:
+                    path = path[idx + len(marker) :]
+                return os.path.join(data_dir, path)
 
-        for sample in self.dataset:
-            sample["img_path"] = _normalize(sample["img_path"])
-            traces = sample["reasoning_traces"]
-            traces["intermediate_img_path"] = _normalize(traces["intermediate_img_path"])
+            for sample in self.dataset:
+                sample["img_path"] = _normalize(sample["img_path"])
+                traces = sample["reasoning_traces"]
+                traces["intermediate_img_path"] = _normalize(traces["intermediate_img_path"])
 
         rank0_print(f"Loaded {len(self.dataset)} analogy samples from {data_path} " f"(use_lvr={use_lvr})", flush=True)
 
-        if dummy:
-            self.dataset = self.dataset[:1000]
-        elif max_samples is not None:
-            self.dataset = self.dataset[:max_samples]
+        limit = 1000 if dummy else max_samples
+        if limit is not None:
+            if dataset is not None:
+                self.dataset = self.dataset.select(range(min(limit, len(self.dataset))))
+            else:
+                self.dataset = self.dataset[:limit]
 
     def __len__(self):
         return len(self.dataset)
@@ -101,11 +106,10 @@ class SFTTetrisDataset(Dataset):
         pre_text = traces["pre_visual_text_think"]
         post_list = traces["post_visual_text_think"]  # list of 4, one non-empty
         text_think = traces.get("text_think", "")
-        inter_path = traces["intermediate_img_path"]
 
         post_text = next((t for t in post_list if t), "")
 
-        composite_img = Image.open(data["img_path"])
+        composite_img = data["image"] if "image" in data else Image.open(data["img_path"])
 
         user_content = [
             {"type": "text", "text": question},
@@ -124,10 +128,11 @@ class SFTTetrisDataset(Dataset):
                 + answer
                 + "</answer>"
             )
-            if self.grayscale_intermediate:
-                intermediate_img = Image.open(inter_path).convert("RGB")
-            else:
-                intermediate_img = Image.open(inter_path).convert("RGB")
+            intermediate_img = (
+                data["intermediate_image"]
+                if "intermediate_image" in data
+                else Image.open(traces["intermediate_img_path"])
+            ).convert("RGB")
             latent_msg = {
                 "role": "assistant",
                 "content": [{"type": "image", "image": intermediate_img}],
@@ -194,7 +199,7 @@ def collate_fn_latent_sft(samples: list[list], processor: AutoProcessor):
         images=image_inputs,
         videos=video_inputs,
         return_tensors="pt",
-        padding="max_length",
+        padding=True,
         max_length=4096,
         truncation=True,
     )
@@ -222,7 +227,7 @@ def collate_fn_latent_sft(samples: list[list], processor: AutoProcessor):
         if ts == -1 or te == -1:
             continue
         s = ts + len(assistant_start)
-        e = te + len(assistant_end) - 1
+        e = te + len(assistant_end)
         labels[i, s:e] = torch.tensor(ids[s:e], dtype=torch.long)
 
         # Find "option (X)" pattern: ' (' followed by bare letter in supervised region
@@ -286,7 +291,7 @@ def collate_fn_ntp(samples: list[list], processor: AutoProcessor):
         if ts == -1 or te == -1:
             continue
         s = ts + len(assistant_start)
-        e = te + len(assistant_end) - 1
+        e = te + len(assistant_end)
         labels[i, s:e] = torch.tensor(ids[s:e], dtype=torch.long)
 
         for t in range(s, e - 1):
@@ -363,16 +368,32 @@ def make_tetris_data_module(
     use_lvr: bool = True,
     max_train_samples: int = None,
     grayscale_intermediate: bool = False,
+    dataset_repo_id: str = None,
+    dataset_revision: str = None,
 ):
     """
-    Load pre-split train/eval sets produced by create_dataset.py.
-    data_path should point to train.json; eval.json is inferred from the same directory.
+    Load HF train/eval parquet files, or local train.json and its sibling eval.json.
     use_lvr=False produces NTP-style batches (no latent visual tokens).
     """
-    import os
-
-    train_path = data_path  # expected: .../train.json
-    eval_path = os.path.join(os.path.dirname(data_path), "eval.json")
+    hf_splits = None
+    train_path = data_path
+    eval_path = None
+    if dataset_repo_id is not None:
+        snapshot = snapshot_download(
+            dataset_repo_id,
+            repo_type="dataset",
+            revision=dataset_revision,
+            allow_patterns=["data/train-*.parquet", "data/eval-*.parquet"],
+        )
+        files = {
+            split: sorted(str(p) for p in (Path(snapshot) / "data").glob(f"{split}-*.parquet"))
+            for split in ("train", "eval")
+        }
+        if not all(files.values()):
+            raise ValueError("The HF Tetris dataset must provide train and eval parquet files")
+        hf_splits = load_dataset("parquet", data_files=files)
+    else:
+        eval_path = os.path.join(os.path.dirname(data_path), "eval.json")
 
     train_ds = SFTTetrisDataset(
         data_path=train_path,
@@ -381,6 +402,7 @@ def make_tetris_data_module(
         use_lvr=use_lvr,
         max_samples=max_train_samples,
         grayscale_intermediate=grayscale_intermediate,
+        dataset=None if hf_splits is None else hf_splits["train"],
     )
     rank0_print(f"Train: {len(train_ds)} samples (grayscale_intermediate={grayscale_intermediate})", flush=True)
 
@@ -394,13 +416,14 @@ def make_tetris_data_module(
         "train_dataset": train_ds,
         "data_collator": partial(collate, processor=processor),
     }
-    if os.path.exists(eval_path):
+    if hf_splits is not None or os.path.exists(eval_path):
         eval_ds = SFTTetrisDataset(
             data_path=eval_path,
             processor=processor,
             dummy=dummy,
             use_lvr=use_lvr,
             grayscale_intermediate=grayscale_intermediate,
+            dataset=None if hf_splits is None else hf_splits["eval"],
         )
         rank0_print(f"Eval:  {len(eval_ds)} samples", flush=True)
         out["eval_dataset"] = eval_ds

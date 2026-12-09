@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 from typing import Any
 
+import swanlab
 import torch
 from accelerate.utils import gather, gather_object
 from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
@@ -23,6 +24,35 @@ class LantErnGRPOTrainer(GRPOTrainer):
     def __init__(self, latent_size: int, *args, **kwargs):
         self.latent_size = latent_size
         super().__init__(*args, **kwargs)
+
+    def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
+        super().log(logs, start_time)
+        if not (
+            self.accelerator.is_main_process
+            and self.log_completions
+            and "swanlab" in self.args.report_to
+            and swanlab.get_run() is not None
+        ):
+            return
+        samples, images, seen = [], [], set()
+        for i, (prompt, completion) in enumerate(zip(self._logs["prompt"], self._logs["completion"])):
+            if self.log_unique_prompts and prompt in seen:
+                continue
+            seen.add(prompt)
+            rewards = {name: values[i] for name, values in self._logs["rewards"].items()}
+            samples.append(
+                swanlab.Text(
+                    f"Prompt: {prompt}\nCompletion: {completion}\n"
+                    f"Rewards: {rewards}\nAdvantage: {self._logs['advantages'][i]}",
+                    caption=f"sample {i}",
+                )
+            )
+            if self._logs["images"]:
+                images.extend(swanlab.Image(image, caption=f"sample {i}") for image in self._logs["images"][i])
+        if samples:
+            swanlab.log({"completions": samples}, step=self.state.global_step)
+        if images:
+            swanlab.log({"completion_images": images}, step=self.state.global_step)
 
     def _generate_single_turn(self, prompts: list):
         # Regular generation path

@@ -1,23 +1,32 @@
 import logging
+import os
 import re
 from functools import partial
 from typing import Callable
 
+import swanlab
 import torch
-import wandb
 from torch.utils.data import DataLoader, Dataset
 from tqdm.auto import tqdm
 from transformers import AutoProcessor, Trainer, TrainerCallback
+from transformers.utils import is_peft_available
 
 from src.utils import is_rank0
 
 logger = logging.getLogger("LantErn-Trainer")
 
 
+class FinalEvaluationCallback(TrainerCallback):
+    def on_step_end(self, args, state, control, **kwargs):
+        if state.global_step >= state.max_steps:
+            control.should_evaluate = True
+        return control
+
+
 class LatentUtilityCallback(TrainerCallback):
     """
     At each eval step, measures how much the model relies on latent visual tokens
-    by sweeping 4 conditions and logging answer accuracy to wandb:
+    by sweeping 4 conditions and logging answer accuracy to SwanLab:
 
         gt     — ground-truth intermediate image as latent input
         own    — model's own generated latent tokens (default generation)
@@ -100,8 +109,8 @@ class LatentUtilityCallback(TrainerCallback):
     def on_evaluate(self, args, state, control, model=None, **kwargs):
         _dist = torch.distributed.is_available() and torch.distributed.is_initialized()
         rank = torch.distributed.get_rank() if _dist else 0
+        world_size = torch.distributed.get_world_size() if _dist else 1
 
-        # Each condition is assigned to one rank; ranks >= len(conditions) sit idle.
         conditions = [
             ("latent_utility/gt", dict(use_gt=True, perturbation=None)),
             ("latent_utility/own", dict(use_gt=False, perturbation=None)),
@@ -112,65 +121,47 @@ class LatentUtilityCallback(TrainerCallback):
         _C = "\033[96m"  # cyan
         _R = "\033[0m"
 
-        acc = 0.0
-        lvr_rate = 0.0
-        log_prompts, log_preds, log_gts = [], [], []
-        if rank < len(conditions):
-            name, cond_kwargs = conditions[rank]
-            label = name.split("/")[-1]
-            print(f"{_C}[LatentUtility] rank {rank} → evaluating: {label}{_R}", flush=True)
-
-            unwrapped = model.module if hasattr(model, "module") else model
-            orig_padding_side = self.processor.tokenizer.padding_side
-            self.processor.tokenizer.padding_side = "left"
-            dataloader = DataLoader(
-                self.eval_dataset,
-                batch_size=self.batch_size,
-                collate_fn=partial(self.collate_fn, processor=self.processor),
-            )
-            unwrapped.eval()
-            acc, lvr_rate, log_prompts, log_preds, log_gts = self._run_condition(
-                unwrapped, dataloader, **cond_kwargs, desc=f"rank {rank} [{label}]"
-            )
+        local_results = {}
+        unwrapped = model.module if hasattr(model, "module") else model
+        orig_padding_side = self.processor.tokenizer.padding_side
+        self.processor.tokenizer.padding_side = "left"
+        dataloader = DataLoader(
+            self.eval_dataset,
+            batch_size=self.batch_size,
+            collate_fn=partial(self.collate_fn, processor=self.processor),
+        )
+        unwrapped.eval()
+        try:
+            for i in range(rank, len(conditions), world_size):
+                name, cond_kwargs = conditions[i]
+                label = name.split("/")[-1]
+                print(f"{_C}[LatentUtility] rank {rank} → evaluating: {label}{_R}", flush=True)
+                acc, lvr_rate, *_ = self._run_condition(
+                    unwrapped, dataloader, **cond_kwargs, desc=f"rank {rank} [{label}]"
+                )
+                local_results[name] = acc
+                local_results[f"latent_utility/{label}_lvr_rate"] = lvr_rate
+        finally:
             self.processor.tokenizer.padding_side = orig_padding_side
-            print(f"{_C}[LatentUtility] rank {rank} | {label}: acc={acc:.3f}  lvr_rate={lvr_rate:.3f}{_R}", flush=True)
 
-        # Gather scalar metrics [acc, lvr_rate] per rank → rank 0.
         if _dist:
-            device = torch.device(f"cuda:{torch.cuda.current_device()}")
-            metrics_t = torch.tensor([acc, lvr_rate], dtype=torch.float32, device=device)
-            world_size = torch.distributed.get_world_size()
-            gather_list = (
-                [torch.zeros(2, dtype=torch.float32, device=device) for _ in range(world_size)] if rank == 0 else None
-            )
-            torch.distributed.gather(metrics_t, gather_list, dst=0)
-            # Gather decoded strings via gather_object (CPU, no size constraint)
-            gen_obj = {"prompts": log_prompts, "preds": log_preds, "gts": log_gts}
-            gen_gather = [None] * world_size if rank == 0 else None
-            torch.distributed.gather_object(gen_obj, gen_gather, dst=0)
-            torch.distributed.barrier()
+            gathered = [None] * world_size if rank == 0 else None
+            torch.distributed.gather_object(local_results, gathered, dst=0)
         else:
-            gather_list = [torch.tensor([acc, lvr_rate])]
-            gen_gather = [{"prompts": log_prompts, "preds": log_preds, "gts": log_gts}]
+            gathered = [local_results]
 
-        # Send to wandb
-        if wandb.run:
-            if rank == 0:
-                results = {}
-                for i, (name, _) in enumerate(conditions):
-                    label = name.split("/")[-1]
-                    results[name] = gather_list[i][0].item()
-                    results[f"latent_utility/{label}_lvr_rate"] = gather_list[i][1].item()
-                print(f"{_C}[LatentUtility] step {state.global_step} → {results}{_R}", flush=True)
-
-                results["train/global_step"] = state.global_step
-                wandb.log(results)
+        if rank == 0:
+            results = {key: value for metrics in gathered for key, value in metrics.items()}
+            print(f"{_C}[LatentUtility] step {state.global_step} → {results}{_R}", flush=True)
+            state.log_history.append({**results, "step": state.global_step})
+            if swanlab.get_run() is not None:
+                swanlab.log(results, step=state.global_step)
 
 
 class GenerationAccuracyCallback(TrainerCallback):
     """
     Simple generation-based accuracy eval for NTP (or any model without LVR).
-    Splits samples across all ranks, gathers results to rank 0, logs to wandb.
+    Splits samples across all ranks, gathers results to rank 0, logs to SwanLab.
     """
 
     def __init__(
@@ -276,16 +267,16 @@ class GenerationAccuracyCallback(TrainerCallback):
                 f"{_C}[GenAcc] step {state.global_step} → acc={acc:.3f} ({int(total_correct)}/{int(total_total)}){_R}",
                 flush=True,
             )
-            wandb.log({"eval/generation_acc": acc}, step=state.global_step)
-
-            all_preds = [p for g in gen_gather for p in g["preds"]]
-            all_gts = [g for obj in gen_gather for g in obj["gts"]]
-            n = min(len(all_gts), len(all_preds))
-            if n > 0:
-                table = wandb.Table(columns=["sample", "gt", "prediction"])
-                for j in range(n):
-                    table.add_data(j, all_gts[j], all_preds[j])
-                wandb.log({"eval/generations": table}, step=state.global_step)
+            if swanlab.get_run() is not None:
+                swanlab.log({"eval/generation_acc": acc}, step=state.global_step)
+                all_preds = [p for g in gen_gather for p in g["preds"]]
+                all_gts = [g for obj in gen_gather for g in obj["gts"]]
+                samples = [
+                    swanlab.Text(f"GT: {gt}\nPrediction: {pred}", caption=f"sample {j}")
+                    for j, (gt, pred) in enumerate(zip(all_gts, all_preds))
+                ]
+                if samples:
+                    swanlab.log({"eval/generations": samples}, step=state.global_step)
 
 
 class VisCoTestLogger(TrainerCallback):
@@ -295,7 +286,7 @@ class VisCoTestLogger(TrainerCallback):
         collate_fn: Callable,
         processor: AutoProcessor,
         test_steps: int = 1,
-        report_to: str = "wandb",
+        report_to: str = "swanlab",
     ):
         assert test_steps > 0, "test_steps must be greater than 0"
         self.dataset = dataset
@@ -382,6 +373,27 @@ class LantErnSFTrainer(Trainer):
             )
         self.mse_loss = torch.nn.MSELoss()
 
+    def _save(self, output_dir=None, state_dict=None):
+        if not is_peft_available():
+            return super()._save(output_dir, state_dict)
+        from peft import PeftModel
+
+        model = self.accelerator.unwrap_model(self.model)
+        if not isinstance(model, PeftModel):
+            return super()._save(output_dir, state_dict)
+        output_dir = output_dir or self.args.output_dir
+        os.makedirs(output_dir, exist_ok=True)
+        # Only the selected token rows change; saving the entire frozen embedding is unnecessary.
+        model.save_pretrained(
+            output_dir, state_dict=state_dict, safe_serialization=self.args.save_safetensors,
+            save_embedding_layers=False,
+        )
+        model.config.save_pretrained(output_dir)
+        model.generation_config.save_pretrained(output_dir)
+        if self.processing_class is not None:
+            self.processing_class.save_pretrained(output_dir)
+        torch.save(self.args, os.path.join(output_dir, "training_args.bin"))
+
     def _get_train_sampler(self, dataset=None):
         from torch.utils.data import SequentialSampler
 
@@ -428,9 +440,9 @@ class LantErnSFTrainer(Trainer):
         if not self.use_lvr:
             outputs = model(**inputs, return_dict=True)
             ce_loss = outputs.loss
-            if wandb.run and is_rank0():
+            if swanlab.get_run() is not None and is_rank0():
                 lr = self.lr_scheduler.get_last_lr()[0] if self.lr_scheduler is not None else 0.0
-                wandb.log(
+                swanlab.log(
                     {"ce_loss": ce_loss.item(), "total_loss": ce_loss.item(), "lr": lr, "epoch": self.state.epoch}
                 )
             return (ce_loss, outputs) if return_outputs else ce_loss
@@ -603,7 +615,7 @@ class LantErnSFTrainer(Trainer):
                 entry["infonce_loss"] = nce_loss.item()
             self.state.log_history.append(entry)
 
-        if wandb.run and is_rank0():
+        if swanlab.get_run() is not None and is_rank0():
             lr = self.lr_scheduler.get_last_lr()[0] if self.lr_scheduler is not None else 0.0
             log_dict = {
                 "ce_loss": ce_loss.item(),
@@ -626,6 +638,6 @@ class LantErnSFTrainer(Trainer):
             if hard_negative_mask is not None:
                 N = hard_negative_mask.shape[0]
                 log_dict["hard_neg_fraction"] = hard_negative_mask.sum().item() / max(N * (N - 1), 1)
-            wandb.log(log_dict)
+            swanlab.log(log_dict)
 
         return (loss, outputs) if return_outputs else loss

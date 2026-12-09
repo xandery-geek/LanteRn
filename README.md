@@ -1,28 +1,5 @@
 # LantErn: Latent Visual Reasoning
 
-> **⚠️ Active development.** Both papers are published, but this codebase is still being extended with new features. APIs and training pipelines may change without notice.
-
-<p align="center">
-  <img src="imgs/lantern_fig.png" alt="LantErn Architecture" width="200"/>
-</p>
-
-<p align="center">
-  <a href="https://guilhermeviveiros.github.io/LanteRn.io/"><img src="https://img.shields.io/badge/Project-Page-f2a77b.svg" alt="Project page"/></a>
-  <a href="https://arxiv.org/abs/2605.18445"><img src="https://img.shields.io/badge/arXiv-2605.18445-b31b1b.svg" alt="arXiv 2605.18445"/></a>
-  <a href="https://arxiv.org/abs/2603.25629"><img src="https://img.shields.io/badge/arXiv-2603.25629-b31b1b.svg" alt="arXiv 2603.25629"/></a>
-</p>
-
-**Project page:** https://guilhermeviveiros.github.io/LanteRn.io/
-
----
-
-## Updates
-
-**September 2026** — *What's Holding Back Latent Visual Reasoning?* accepted at **NeurIPS 2026** 🎉🎉
-
-**April 2026** — LantErn accepted at the [ICLR 2026 Workshop: Multimodal Intelligence](https://multimodal-intelligence.github.io/) 🇧🇷 🎉🎉
-
----
 
 ## Papers
 
@@ -54,7 +31,7 @@ LantErn extends Qwen2.5-VL to produce interleaved text and **Latent Visual Reaso
 - `<|lvr_sep|>` — placeholder replaced by compressed visual embeddings during training
 - `<|lvr_end|>` — ends a latent reasoning block
 
-**Training loss:** `γ · CE_loss(text tokens) + MSE_loss(latent positions)`
+**Training loss:** `CE_loss(text tokens) + γ · MSE_loss(latent positions)`
 
 ---
 
@@ -64,8 +41,6 @@ LantErn extends Qwen2.5-VL to produce interleaved text and **Latent Visual Reaso
 git clone https://github.com/GuilhermeViveiros/LantErn.git
 cd LantErn
 pip install -r requirements.txt
-pip install -e .
-export PYTHONPATH=/path/to/LantErn:$PYTHONPATH
 ```
 
 ---
@@ -87,6 +62,22 @@ sbatch scripts/finetune_lantern_sft_7b.sh
 sbatch scripts/finetune_tetris_sft_3b.sh
 ```
 
+### SFT — Tetris (two GPUs)
+
+```bash
+bash scripts/finetune_tetris_sft_2gpu.sh
+```
+
+Uses Conda `lvr` and [`configs/tetris_sft_2gpu.yaml`](configs/tetris_sft_2gpu.yaml).
+
+### SFT — Tetris (LoRA, two GPUs)
+
+```bash
+bash scripts/finetune_tetris_sft_2gpu.sh configs/tetris_sft_2gpu_lora.yaml
+```
+
+Settings are in [`configs/tetris_sft_2gpu_lora.yaml`](configs/tetris_sft_2gpu_lora.yaml).
+
 ### SFT — Tetris (NTP baseline, no LVR)
 ```bash
 sbatch scripts/finetune_tetris_ntp_3b.sh
@@ -102,7 +93,7 @@ Key hyperparameters (see `src/params.py` for all defaults):
 | Param | Description | Default |
 |-------|-------------|---------|
 | `--latent_size` | Number of LVR tokens per block | `-1` (dynamic) |
-| `--gamma` | Weight on CE loss (vs MSE) | `0.1` |
+| `--gamma` | Weight on latent loss (added to CE) | `0.1` |
 | `--latent_loss_type` | `mse` \| `infonce` \| `cosine` | `mse` |
 | `--freeze_vision_tower` | Freeze vision encoder | `True` |
 | `--use_lvr` | Enable LVR tokens (False = NTP baseline) | `True` |
@@ -136,6 +127,19 @@ python -m evals.generalization \
     --eval_path /path/to/analogy_data/eval.json \
     --n_samples 200 --batch_size 8
 ```
+
+### Preliminary study (TF / FR, prefix intervention, replay)
+
+```bash
+conda activate lvr
+env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
+    python -m src.preliminary.run --max-samples 5 --output-dir results/preliminary/smoke
+python -m src.preliminary.analyze results/preliminary/smoke
+```
+
+Remove `--max-samples` and use a new output directory for the full eval split.
+See [`src/preliminary/config.yaml`](src/preliminary/config.yaml) and
+[the study protocol](docs/preliminary-study.md#65-运行与输出) for details.
 
 ---
 
@@ -198,19 +202,11 @@ LantErn/
 └── experiments/            # Analysis notebooks and notes
 ```
 
----
+## Fixes
 
-## Citation
-
-If you use this work, please cite:
-
-```bibtex
-@article{lantern2025,
-  title={LantErn: Latent Visual Reasoning in Vision-Language Models},
-  author={Viveiros, Guilherme and others},
-  journal={arXiv preprint arXiv:2603.25629},
-  year={2025}
-}
-```
-
-Paper 2 citation coming soon.
+- **EOS supervision:** Include `<|im_end|>` in Tetris LVR/NTP labels so training teaches the model to stop after its answer.
+- **Vision freezing:** Restrict LLM freezing/unfreezing to the language model, preserving the vision encoder and merger freeze settings.
+- **DeepSpeed gradient scaling:** Pin `deepspeed==0.18.4` to fix the repeated gradient-accumulation scaling in 0.18.3 that distorted the relative CE/MSE gradient weights.
+- **Evaluation coverage:** Run all four latent conditions (`gt`, `own`, `zeros`, `random`) with any GPU count, including one or two GPUs; ensure a full Tetris evaluation at the final training step.
+- **Checkpoint handling:** Select the latest SFT checkpoint by numeric step, save the processor/tokenizer with checkpoints, and restrict the final processor save to rank zero.
+- **Initialization seed:** Set the seed before model loading and LVR token initialization, rather than waiting for Trainer construction.
