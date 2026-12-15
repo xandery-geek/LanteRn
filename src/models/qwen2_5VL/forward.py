@@ -18,8 +18,8 @@ class Qwen2_5_VLCausalLMOutputWithPast(ModelOutput):
     Args:
         loss (`torch.FloatTensor` of shape `(1,)`, *optional*, returned when `labels` is provided):
             Language modeling loss (for next-token prediction).
-        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab_size)`):
-            Prediction scores of the language modeling head (scores for each vocabulary token before SoftMax).
+        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab_size)`, *optional*):
+            Full vocabulary scores during evaluation or when labels are absent.
         past_key_values (`tuple(tuple(torch.FloatTensor))`, *optional*, returned when `use_cache=True` is passed or when `config.use_cache=True`):
             Tuple of `tuple(torch.FloatTensor)` of length `config.n_layers`, with each tuple having 2 tensors of shape
             `(batch_size, num_heads, sequence_length, embed_size_per_head)`)
@@ -42,7 +42,7 @@ class Qwen2_5_VLCausalLMOutputWithPast(ModelOutput):
     """
 
     loss: Optional[torch.FloatTensor] = None
-    logits: torch.FloatTensor = None
+    logits: Optional[torch.FloatTensor] = None
     past_key_values: Optional[list[torch.FloatTensor]] = None
     hidden_states: Optional[tuple[torch.FloatTensor]] = None
     attentions: Optional[tuple[torch.FloatTensor]] = None
@@ -192,13 +192,14 @@ def qwen2_5_mixed_modality_forward_lantern(
             delta = delta.repeat_interleave(batch_size // delta.shape[0], dim=1)
             position_ids = position_ids + delta.to(position_ids.device)
 
+    training_with_labels = self.training and labels is not None
     outputs = self.language_model(
         input_ids=None,
         position_ids=position_ids,
         attention_mask=attention_mask,
         past_key_values=past_key_values,
         inputs_embeds=inputs_embeds,
-        use_cache=use_cache,
+        use_cache=False if training_with_labels else use_cache,
         output_attentions=output_attentions,
         output_hidden_states=output_hidden_states,
         return_dict=return_dict,
@@ -207,11 +208,32 @@ def qwen2_5_mixed_modality_forward_lantern(
     )
 
     hidden_states = outputs[0]
-    logits = self.lm_head(hidden_states)
-
     loss = None
-    if labels is not None:
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs)
+    if training_with_labels:
+        labels = labels.to(hidden_states.device)
+        shift_labels = labels[:, 1:]
+        shift_hidden_states = hidden_states[:, :-1]
+
+        batch, positions = (shift_labels != -100).nonzero(as_tuple=True)
+        targets = shift_labels[batch, positions]
+        selected_logits = self.lm_head(shift_hidden_states[batch, positions])
+        if targets.numel():
+            loss = self.loss_function(
+                logits=selected_logits,
+                labels=labels,
+                shift_labels=targets,
+                vocab_size=self.config.text_config.vocab_size,
+                **kwargs,
+            )
+        else:
+            loss = selected_logits.sum()
+        logits = None
+    else:
+        logits = self.lm_head(hidden_states)
+        if labels is not None:
+            loss = self.loss_function(
+                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+            )
 
     if not return_dict:
         output = (logits,) + outputs[1:]

@@ -58,6 +58,9 @@ class TrainingParams(HFTrainingArguments):
         },
     )
     gradient_checkpointing: bool = field(default=True)
+    vision_gradient_checkpointing: bool = field(
+        default=False, metadata={"help": "Checkpoint the vision encoder when full-model gradient checkpointing is off."}
+    )
     fp16: bool = field(default=False)
     max_steps: int = field(default=-1)  # -1 for no max steps
     bf16: bool = field(default=True)
@@ -70,6 +73,9 @@ class TrainingParams(HFTrainingArguments):
     freeze_latent_only: bool = field(default=False)  # if True, freeze everything except latent token embeddings
     eval_strategy: str = field(default="steps")
     eval_steps: int = field(default=310)
+    pause_steps: list[int] = field(
+        default_factory=list, metadata={"help": "Evaluate, save and stop at these optimizer steps."}
+    )
     test_steps: int = field(default=100)
     dataloader_num_workers: int = field(default=4)
     dataloader_persistent_workers: bool = field(default=True)

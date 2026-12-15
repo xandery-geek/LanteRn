@@ -268,6 +268,10 @@ def train(
         model.gradient_checkpointing_enable(
             gradient_checkpointing_kwargs=training_params.gradient_checkpointing_kwargs
         )
+    elif training_params.vision_gradient_checkpointing:
+        model.visual.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs=training_params.gradient_checkpointing_kwargs
+        )
 
     # if eval_steps or test_steps are defined, ensure the split percentages are > 0
     if data_params.split_percentages[1] > 0:
@@ -333,7 +337,7 @@ def train(
 
     callbacks = [ProgressBarLossLogger()]
     if data_params.dataset_type == "tetris" and "eval_dataset" in data_module:
-        callbacks.append(FinalEvaluationCallback())
+        callbacks.append(FinalEvaluationCallback(pause_steps=training_params.pause_steps))
         if data_params.use_lvr:
             callbacks.append(
                 LatentUtilityCallback(
@@ -384,7 +388,7 @@ def train(
     if trainer.is_world_process_zero():
         processor.save_pretrained(training_params.output_dir)
 
-    logger.info("Training completed")
+    logger.info("Training ended at optimizer step %d of %d", trainer.state.global_step, trainer.state.max_steps)
 
 
 def load_training_config(path):

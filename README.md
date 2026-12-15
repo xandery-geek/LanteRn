@@ -204,6 +204,7 @@ LantErn/
 
 ## Fixes
 
+- **Dynamic Padding:** Padding to the longest sequence by batch.
 - **EOS supervision:** Include `<|im_end|>` in Tetris LVR/NTP labels so training teaches the model to stop after its answer.
 - **Vision freezing:** Restrict LLM freezing/unfreezing to the language model, preserving the vision encoder and merger freeze settings.
 - **DeepSpeed gradient scaling:** Pin `deepspeed==0.18.4` to fix the repeated gradient-accumulation scaling in 0.18.3 that distorted the relative CE/MSE gradient weights.

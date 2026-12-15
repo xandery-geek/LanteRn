@@ -9,6 +9,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 from tqdm.auto import tqdm
 from transformers import AutoProcessor, Trainer, TrainerCallback
+from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR
 from transformers.utils import is_peft_available
 
 from src.utils import is_rank0
@@ -17,8 +18,15 @@ logger = logging.getLogger("LantErn-Trainer")
 
 
 class FinalEvaluationCallback(TrainerCallback):
+    def __init__(self, pause_steps=()):
+        self.pause_steps = pause_steps
+
     def on_step_end(self, args, state, control, **kwargs):
-        if state.global_step >= state.max_steps:
+        if state.global_step in self.pause_steps:
+            control.should_evaluate = True
+            control.should_save = True
+            control.should_training_stop = True
+        elif state.global_step >= state.max_steps:
             control.should_evaluate = True
         return control
 
@@ -372,6 +380,18 @@ class LantErnSFTrainer(Trainer):
                 f"Using gamma: {gamma}, latent_only: {latent_only}, latent_loss_type: {latent_loss_type}, temperature: {temperature}, scheduled_sampling_prob: {scheduled_sampling_prob}, scheduled_sampling_warmup: {scheduled_sampling_warmup}"
             )
         self.mse_loss = torch.nn.MSELoss()
+
+    def _sorted_checkpoints(
+        self, output_dir=None, checkpoint_prefix=PREFIX_CHECKPOINT_DIR, use_mtime=False
+    ) -> list[str]:
+        checkpoints = super()._sorted_checkpoints(output_dir, checkpoint_prefix, use_mtime)
+        # The current pause counts as the latest save so it can replace the previous regular checkpoint.
+        protected = {
+            f"{checkpoint_prefix}-{step}"
+            for step in getattr(self.args, "pause_steps", ())
+            if step < self.state.global_step
+        }
+        return [path for path in checkpoints if os.path.basename(path) not in protected]
 
     def _save(self, output_dir=None, state_dict=None):
         if not is_peft_available():
